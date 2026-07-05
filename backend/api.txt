@@ -1,0 +1,27 @@
+APIs You'll Have
+
+Create Chat
+POST /api/chats
+Response:
+{
+  "_id": "chatId"
+}
+
+
+Send Message
+POST /api/chats/:chatId/message
+Body:
+{
+  "question":
+  "What is the leave policy?"
+}
+
+
+
+Get Chat List
+GET /api/chats
+
+
+
+Get Chat Details
+GET /api/chats/:chatId
