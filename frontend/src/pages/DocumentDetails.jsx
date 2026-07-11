@@ -130,7 +130,7 @@ function DocumentDetails() {
 
                 <div className="flex gap-4">
                     <a
-                        href={`http://localhost:5000/${document.filePath}`}
+                        href={`${document.filePath}`}
                         target="_blank"
                         rel="noreferrer"
                         className="
@@ -143,7 +143,7 @@ function DocumentDetails() {
                     </a>
 
                     <a
-                        href={`http://localhost:5000/${document.filePath}`}
+                        href={`${document.filePath}`}
                         download
                         className="
   px-4 py-2

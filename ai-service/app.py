@@ -1,112 +1,123 @@
 from flask import Flask, request, jsonify
+from dotenv import load_dotenv
+
+from google import genai
+from pypdf import PdfReader
 
 from mongo import document_chunks
 
-from langchain_community.document_loaders import (
-    PyPDFLoader
-)
-
-from langchain_text_splitters import (
-    RecursiveCharacterTextSplitter
-)
-
-from langchain_huggingface import (
-    HuggingFaceEmbeddings
-)
-
-import google.generativeai as genai
+import numpy as np
+import tempfile
+import requests
 import os
-from dotenv import load_dotenv
 
 load_dotenv()
 
 app = Flask(__name__)
 
-@app.route("/", methods=["GET"])
-def index():
-    return jsonify({
-        "message":
-            "Welcome to the AI Service!"
-    })  
+# ----------------------------------
+# Configuration
+# ----------------------------------
 
-# -----------------------
-# Gemini
-# -----------------------
-
-genai.configure(
-    api_key=os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY = os.getenv(
+    "GEMINI_API_KEY"
 )
 
-gemini_model = genai.GenerativeModel(
-    "gemini-2.5-flash"
+JINA_API_KEY = os.getenv(
+    "JINA_API_KEY"
 )
 
-# -----------------------
-# Embeddings
-# -----------------------
+# ----------------------------------
+# Gemini Client
+# ----------------------------------
 
-embeddings = HuggingFaceEmbeddings(
-    model_name=
-    "sentence-transformers/all-MiniLM-L6-v2"
+gemini_client = genai.Client(
+    api_key=GEMINI_API_KEY
 )
 
-# -----------------------
+# ----------------------------------
+# Jina Embeddings
+# ----------------------------------
+
+JINA_MODEL = "jina-embeddings-v3"
+
+
+def get_embedding(text):
+
+    response = requests.post(
+        "https://api.jina.ai/v1/embeddings",
+        headers={
+            "Authorization":
+                f"Bearer {JINA_API_KEY}",
+            "Content-Type":
+                "application/json",
+        },
+        json={
+            "model": JINA_MODEL,
+            "input": [text]
+        },
+        timeout=60
+    )
+
+    response.raise_for_status()
+
+    result = response.json()
+
+    return result["data"][0]["embedding"]
+
+
+# ----------------------------------
+# PDF Extraction
+# ----------------------------------
+
+def extract_pdf_text(pdf_path):
+
+    reader = PdfReader(pdf_path)
+
+    pages = []
+
+    for page in reader.pages:
+
+        text = page.extract_text()
+
+        if text:
+            pages.append(text)
+
+    return "\n".join(pages)
+
+
+# ----------------------------------
 # Text Splitter
-# -----------------------
+# ----------------------------------
 
-splitter = RecursiveCharacterTextSplitter(
+def split_text(
+    text,
     chunk_size=1000,
-    chunk_overlap=200
-)
+    overlap=200
+):
 
-@app.route("/ingest", methods=["POST"])
-def ingest():
+    chunks = []
 
-    data = request.get_json()
+    start = 0
 
-    company_id = data["companyId"]
-    document_id = data["documentId"]
-    file_path = data["filePath"]
+    while start < len(text):
 
-    loader = PyPDFLoader(
-        file_path
-    )
+        end = start + chunk_size
 
-    documents = loader.load()
-
-    chunks = splitter.split_documents(
-        documents
-    )
-
-    document_chunks.delete_many({
-        "documentId": document_id
-    })
-
-    for index, chunk in enumerate(chunks):
-
-        embedding = (
-            embeddings.embed_query(
-                chunk.page_content
-            )
+        chunks.append(
+            text[start:end]
         )
 
-        document_chunks.insert_one({
-            "companyId": company_id,
-            "documentId": document_id,
-            "chunkIndex": index,
-            "chunkText":
-                chunk.page_content,
-            "embedding":
-                embedding
-        })
+        start += (
+            chunk_size - overlap
+        )
 
-    return jsonify({
-        "success": True,
-        "chunks": len(chunks)
-    })
+    return chunks
 
-import numpy as np
 
+# ----------------------------------
+# Cosine Similarity
+# ----------------------------------
 
 def cosine_similarity(a, b):
 
@@ -117,6 +128,11 @@ def cosine_similarity(a, b):
         np.linalg.norm(a)
         * np.linalg.norm(b)
     )
+
+
+# ----------------------------------
+# Retrieve Chunks
+# ----------------------------------
 
 def retrieve_chunks(
     company_id,
@@ -154,68 +170,174 @@ def retrieve_chunks(
         for item in scores[:top_k]
     ]
 
-@app.route("/chat", methods=["POST"])
+
+# ----------------------------------
+# Home
+# ----------------------------------
+
+@app.route("/", methods=["GET"])
+def index():
+
+    return jsonify({
+        "message":
+            "Welcome to the AI Service!"
+    })
+
+
+# ----------------------------------
+# Process Document
+# ----------------------------------
+
+@app.route(
+    "/process-document",
+    methods=["POST"]
+)
+def process_document():
+
+    try:
+
+        data = request.get_json()
+
+        company_id = data["companyId"]
+        document_id = data["documentId"]
+        file_url = data["fileUrl"]
+
+        response = requests.get(
+            file_url,
+            timeout=60
+        )
+
+        response.raise_for_status()
+
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=".pdf"
+        ) as temp_file:
+
+            temp_file.write(
+                response.content
+            )
+
+            pdf_path = temp_file.name
+
+        text = extract_pdf_text(
+            pdf_path
+        )
+
+        chunks = split_text(
+            text,
+            chunk_size=1000,
+            overlap=200
+        )
+
+        document_chunks.delete_many({
+            "documentId":
+                document_id
+        })
+
+        for index, chunk in enumerate(
+            chunks
+        ):
+
+            embedding = get_embedding(
+                chunk
+            )
+
+            document_chunks.insert_one({
+                "companyId":
+                    company_id,
+                "documentId":
+                    document_id,
+                "chunkIndex":
+                    index,
+                "chunkText":
+                    chunk,
+                "embedding":
+                    embedding
+            })
+
+        os.remove(pdf_path)
+
+        return jsonify({
+            "success": True,
+            "chunks": len(chunks)
+        })
+
+    except Exception as e:
+
+        return jsonify({
+            "success": False,
+            "error": str(e)
+        }), 500
+
+
+# ----------------------------------
+# Chat
+# ----------------------------------
+
+@app.route(
+    "/chat",
+    methods=["POST"]
+)
 def chat():
 
-    data = request.get_json()
+    try:
 
-    company_id = data["companyId"]
+        data = request.get_json()
 
-    question = data["question"]
+        company_id = data["companyId"]
 
-    history = data.get(
-        "history",
-        []
-    )
+        question = data["question"]
 
-    history_text = ""
-
-    for message in history:
-
-        if message["role"] == "user":
-
-            history_text += (
-                f"User: "
-                f"{message['content']}\n"
-            )
-
-        else:
-
-            history_text += (
-                f"Assistant: "
-                f"{message['content']}\n"
-            )
-
-    question_embedding = (
-        embeddings.embed_query(
-            question
+        history = data.get(
+            "history",
+            []
         )
-    )
 
-    chunks = retrieve_chunks(
-        company_id,
-        question_embedding
-    )
+        history_text = ""
 
-    context = "\n\n".join(
-        chunk["chunkText"]
-        for chunk in chunks
-    )
+        for message in history:
 
-    prompt = f"""
+            role = (
+                "User"
+                if message["role"] == "user"
+                else "Assistant"
+            )
+
+            history_text += (
+                f"{role}: "
+                f"{message['content']}\n"
+            )
+
+        question_embedding = (
+            get_embedding(
+                question
+            )
+        )
+
+        chunks = retrieve_chunks(
+            company_id,
+            question_embedding
+        )
+
+        context = "\n\n".join(
+            chunk["chunkText"]
+            for chunk in chunks
+        )
+
+        prompt = f"""
 You are a company knowledge base assistant.
 
-Use the provided context to answer.
+Use only the provided context.
 
-Use markdown formatting.
+Format answers in markdown.
 
 Rules:
-- Use headings where useful
+- Use headings
 - Use bullet points
 - Use numbered lists
-- Use tables when appropriate
-- Use code blocks when showing examples
-- Keep answers professional
+- Use tables when useful
+- Be professional
 
 Conversation History:
 {history_text}
@@ -227,20 +349,37 @@ Current Question:
 {question}
 
 If the answer is not found
-in the context, say:
+in the context, respond exactly:
 
-"I could not find that information
-in the uploaded documents."
+I could not find that information in the uploaded documents.
 """
 
-    response = gemini_model.generate_content(
-        prompt
-    )
+        response = (
+            gemini_client
+            .models
+            .generate_content(
+                model=
+                "gemini-2.5-flash",
+                contents=prompt
+            )
+        )
 
-    return jsonify({
-        "answer":
-            response.text
-    })
+        return jsonify({
+            "answer":
+                response.text
+        })
+
+    except Exception as e:
+
+        return jsonify({
+            "success": False,
+            "error": str(e)
+        }), 500
+
+
+# ----------------------------------
+# Delete Document
+# ----------------------------------
 
 @app.route(
     "/delete-document",
@@ -275,9 +414,22 @@ def delete_document():
             "error": str(e)
         }), 500
 
+
+# ----------------------------------
+# Run
+# ----------------------------------
+
 if __name__ == "__main__":
+
+    port = int(
+        os.environ.get(
+            "PORT",
+            5001
+        )
+    )
+
     app.run(
         host="0.0.0.0",
-        port=5001,
+        port=port,
         debug=True
     )

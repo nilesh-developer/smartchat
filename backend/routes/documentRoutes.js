@@ -3,6 +3,9 @@ const multer = require("multer");
 const axios = require("axios");
 const fs = require("fs");
 const path = require("path");
+const streamifier = require("streamifier");
+
+const cloudinary = require("../services/cloudinary");
 
 const auth = require("../middleware/auth");
 const admin = require("../middleware/admin");
@@ -17,47 +20,7 @@ const router = express.Router();
 // =========================
 
 const storage =
-  multer.diskStorage({
-
-    destination: (
-      req,
-      file,
-      cb
-    ) => {
-
-      const uploadDir =
-        "uploads";
-
-      if (
-        !fs.existsSync(
-          uploadDir
-        )
-      ) {
-        fs.mkdirSync(
-          uploadDir
-        );
-      }
-
-      cb(
-        null,
-        uploadDir
-      );
-    },
-
-    filename: (
-      req,
-      file,
-      cb
-    ) => {
-
-      cb(
-        null,
-        `${Date.now()}-${
-          file.originalname
-        }`
-      );
-    },
-  });
+  multer.memoryStorage();
 
 const upload =
   multer({
@@ -309,16 +272,46 @@ router.post(
             req.file.originalname,
 
           filePath:
-            req.file.path,
+            req.file.buffer,
 
           status:
             "PROCESSING",
         });
 
+      const uploadResult =
+        await new Promise(
+          (resolve, reject) => {
+
+            const uploadStream =
+              cloudinary.uploader.upload_stream(
+                {
+                  resource_type: "raw",
+                  folder: "documents",
+                },
+                (error, result) => {
+
+                  if (error) {
+                    console.log(error);
+                    reject(error);
+                  } else {
+                    resolve(result);
+                  }
+                }
+              );
+
+            streamifier
+              .createReadStream(
+                req.file.buffer
+              )
+              .pipe(uploadStream);
+
+          }
+        );
+
       try {
 
         await axios.post(
-          "http://localhost:5001/process-document",
+          `${process.env.AI_SERVICE_URL}/process-document`,
           {
 
             documentId:
@@ -327,14 +320,16 @@ router.post(
             companyId:
               req.user.companyId,
 
-            filePath:
-              req.file.path,
+            fileUrl:
+              uploadResult.secure_url,
           }
         );
 
         await Document.findByIdAndUpdate(
           document._id,
           {
+            filePath:
+              uploadResult.secure_url,
             status:
               "COMPLETED",
           }
@@ -345,6 +340,8 @@ router.post(
         await Document.findByIdAndUpdate(
           document._id,
           {
+            filePath:
+              uploadResult.secure_url,
             status:
               "FAILED",
           }
@@ -357,11 +354,16 @@ router.post(
           document._id,
       });
 
-    } catch {
+    } catch (err) {
+
+      console.error(
+        "Upload Error:",
+        err
+      );
 
       res.status(500).json({
-        message:
-          "Upload failed",
+        message: "Upload failed",
+        error: err.message
       });
 
     }
@@ -396,30 +398,23 @@ router.delete(
             req.user.companyId,
         });
 
-      if (
-        !document
-      ) {
-
+      if (!document) {
         return res
           .status(404)
           .json({
             message:
               "Document not found",
           });
-
       }
 
       try {
-
         await axios.post(
-          "http://localhost:5001/delete-document",
+          `${process.env.AI_SERVICE_URL}/delete-document`,
           {
-
             documentId:
               document._id.toString(),
           }
         );
-
       } catch (err) {
 
         console.log(
@@ -428,52 +423,23 @@ router.delete(
         );
       }
 
-      if (
-        document.filePath
-      ) {
-
-        const absolutePath =
-          path.resolve(
-            document.filePath
-          );
-
-        if (
-          fs.existsSync(
-            absolutePath
-          )
-        ) {
-
-          fs.unlinkSync(
-            absolutePath
-          );
-        }
-      }
-
       await Document.deleteOne({
         _id:
           document._id,
       });
 
       res.json({
-
         success: true,
-
-        message:
-          "Document deleted successfully",
+        message: "Document deleted successfully",
       });
 
     } catch {
-
       res.status(500).json({
-
         success: false,
-
         message:
           "Delete failed",
       });
-
     }
-
   }
 );
 
