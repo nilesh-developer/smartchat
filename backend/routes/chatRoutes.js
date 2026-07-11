@@ -66,7 +66,7 @@ router.post(
 
             const flaskResponse =
                 await axios.post(
-                    "http://localhost:5001/chat",
+                    `${process.env.AI_SERVICE_URL}/chat`,
                     {
                         companyId:
                             req.user.companyId,
