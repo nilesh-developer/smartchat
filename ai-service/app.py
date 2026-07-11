@@ -22,6 +22,13 @@ load_dotenv()
 
 app = Flask(__name__)
 
+@app.route("/", methods=["GET"])
+def index():
+    return jsonify({
+        "message":
+            "Welcome to the AI Service!"
+    })  
+
 # -----------------------
 # Gemini
 # -----------------------
